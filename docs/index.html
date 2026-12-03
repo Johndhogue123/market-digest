@@ -366,6 +366,11 @@ a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outlin
 .chip .x { white-space: nowrap; }
 .nitem .px, .ec .px { font-size: 11px; }
 /* ---- Phone layout (<=640px only; desktop and tablet untouched) ---- */
+.tag.etf.dim { background: var(--muted-bg); color: var(--muted); }
+.tag.etf.lev { background: var(--accent); color: var(--accent-ink); }
+.tag.etf.lev.inv { background: transparent; color: var(--accent); box-shadow: inset 0 0 0 1.5px var(--accent); }
+.levb { margin-left: 5px; font-size: 9.5px; font-weight: 700; padding: 0 4px; border-radius: 999px; background: var(--accent); color: var(--accent-ink); vertical-align: 1px; }
+.levb.inv { background: transparent; color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
 @media (max-width: 640px) {
   body { padding: 14px 12px 40px; }
   h1 { font-size: 23px; }
@@ -702,9 +707,31 @@ body::before { content: ""; position: fixed; left: 0; right: 0; top: 0; height: 
     Object.keys((data && data.quotes) || {}).forEach(function (k) { m[k] = data.quotes[k][2]; });
     return m;
   }
+  // ETF label: every fund in data.market is an ETF. Leveraged ones show their multiple ("3x", "-3x inverse"); the rest a plain "ETF".
+  var etfCache = { src: null, map: {} };
+  function etfName(sym) {
+    if (!data || !data.market) return null;
+    if (etfCache.src !== data.market) {
+      etfCache = { src: data.market, map: {} };
+      data.market.forEach(function (r) { etfCache.map[r.symbol] = r; });
+    }
+    return etfCache.map[sym] || null;
+  }
+  function etfTag(sym) {
+    var e = etfName(sym);
+    if (!e) return "";
+    var m = /(-?\d+)x$/.exec(e.name || "");
+    if (!m || e.group !== "ETF: Leveraged") return '<span class="tag etf dim" title="Exchange-traded fund, not a single stock">ETF</span>';
+    var x = +m[1], inv = x < 0;
+    return '<span class="tag etf lev' + (inv ? ' inv' : '') + '" title="Leveraged ' + (inv ? 'inverse ' : '') + 'ETF: aims for ' + x + 'x the daily move of ' + esc(e.name.replace(/\s*-?\d+x$/, '')) + '. Resets daily, so it can drift from the index over longer holds.">' + (inv ? '\u2212' + Math.abs(x) + 'x inverse' : x + 'x') + ' ETF</span>';
+  }
+  function levBadge(r) {
+    var m = r.group === "ETF: Leveraged" && /(-?\d+)x$/.exec(r.name || "");
+    return m ? ' <span class="levb' + (+m[1] < 0 ? ' inv' : '') + '" title="' + esc(r.name) + '">' + (+m[1] < 0 ? '\u2212' : '') + Math.abs(+m[1]) + 'x</span>' : "";
+  }
   function row(r, tab) {
     var fresh = tab === "unusual" && isNew(r.symbol);
-    var tags = fresh ? '<span class="tag new" title="Joined Unusual moves in the last 15 minutes">' + ico("new") + 'New</span>' : "";
+    var tags = etfTag(r.symbol) + (fresh ? '<span class="tag new" title="Joined Unusual moves in the last 15 minutes">' + ico("new") + 'New</span>' : "");
     if (r.ah != null && Math.abs(r.ah) >= 0.3) tags += '<span class="tag dim" title="Move since the 4pm close, thin IEX trading">' + ico("moon") + 'AH <span class="' + cls(r.ah) + '">' + pct(r.ah) + '</span></span>';
     if (r.earn) tags += '<span class="tag earn" title="Earnings date">' + ico("cal") + esc(r.earn) + '</span>';
     tags += trendTags(r.streak, r.chg3, r.near52, data && data.settings && data.settings.streak_min);
@@ -726,7 +753,7 @@ body::before { content: ""; position: fixed; left: 0; right: 0; top: 0; height: 
   // ---- pre-market gaps (docs/premarket.json, written by the scans before the open) ----
   var gaps = null;
   function gapRow(r) {
-    var tags = r.thin ? '<span class="tag dim" title="Few shares traded on IEX, so this price may not mean much">Thin</span>' : "";
+    var tags = etfTag(r.symbol) + (r.thin ? '<span class="tag dim" title="Few shares traded on IEX, so this price may not mean much">Thin</span>' : "");
     var isOpen = !!open["gap:" + r.symbol];
     return '<li class="row" data-g="' + esc(r.symbol) + '"><div class="top"><button class="head" aria-expanded="' + isOpen + '">' +
       '<span><span class="tk">' + esc(r.symbol) + '</span> <span class="px">' + usd(r.price) + '</span> <span class="nm">' + esc(r.name) + '</span></span>' +
@@ -823,7 +850,7 @@ body::before { content: ""; position: fixed; left: 0; right: 0; top: 0; height: 
       if (!v) return '<li class="row wl-row"><span class="head"><span><a class="tk" href="' + rh(sym) + '" target="_blank" rel="noopener" title="Open ' + esc(sym) + ' on Robinhood">' + esc(sym) + '</a> <span class="nm">' + (!data ? 'loading' : exchanges[sym] ? 'No trades yet today' : Object.keys(exchanges).length ? 'Not tracked: only S&P 500 stocks and listed ETFs' : 'No quote yet') + '</span></span></span><button class="wl-x" data-x="' + esc(sym) + '" title="Remove" aria-label="Remove ' + esc(sym) + '">✕</button></li>';
       return '<li class="row wl-row"><span class="head"><span><a class="tk" href="' + rh(sym) + '" target="_blank" rel="noopener" title="Open ' + esc(sym) + ' on Robinhood">' + esc(sym) + '</a> <span class="px">' + usd(v[1]) + '</span> <span class="nm">' + esc(v[0]) + '</span></span>' +
         '<span class="chgwrap">' + spark(sym, null, v[2]) + '<span class="chg ' + cls(v[2]) + '">' + pct(v[2]) + '</span></span>' +
-        '<span class="meta">' + trendTags(v[8], v[9], v[10], data.settings && data.settings.streak_min) + ranges(v[1], v[6], v[5], v[7]) + volTag(v[4]) + sinceTag(sym, v[2]) + '</span>' +
+        '<span class="meta">' + etfTag(sym) + trendTags(v[8], v[9], v[10], data.settings && data.settings.streak_min) + ranges(v[1], v[6], v[5], v[7]) + volTag(v[4]) + sinceTag(sym, v[2]) + '</span>' +
         '<span class="ratio">' + mvbar(v[3], cls(v[2])) + (v[3] != null ? v[3].toFixed(1) + '× normal' : '') + '</span>' + wpeek(sym) + '</span>' +
         '<a class="trade" href="' + rh(sym) + '" target="_blank" rel="noopener">Trade ↗</a>' +
         '<button class="wl-x" data-x="' + esc(sym) + '" title="Remove" aria-label="Remove ' + esc(sym) + '">✕</button></li>';
@@ -1101,7 +1128,7 @@ body::before { content: ""; position: fixed; left: 0; right: 0; top: 0; height: 
       var heat = Math.min(32, Math.round(Math.abs(r.pct) / 4 * 32));
       return '<a class="chip" style="--heat:' + heat + '%;--chipc:var(--' + cls(r.pct) + ')" href="' + rh(r.symbol) + '" target="_blank" rel="noopener" title="Open ' + esc(r.symbol) + ' on Robinhood">' +
         '<div class="s">' + esc(r.symbol) + '</div><div class="n">' + esc(r.name) + '</div>' +
-        '<div class="p ' + cls(r.pct) + '">' + pct(r.pct) + '</div>' +
+        '<div class="p ' + cls(r.pct) + '">' + pct(r.pct) + levBadge(r) + '</div>' +
         '<div class="x">' + (r.ratio != null ? r.ratio.toFixed(1) + '× · ' : '') + usd(r.price) + '</div>' + mini(r.price, r.low, r.high) + mini52(r.price, r.w52) + spark(r.symbol, r.prev, r.pct) + '</a>';
     }).join("");
     var cur = {};
