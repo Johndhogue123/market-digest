@@ -11,7 +11,9 @@ from datetime import datetime
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import digest as d  # noqa: E402
 
-SETTINGS = {"near_52w_pct": d.NEAR_52W_PCT, "streak_min": d.STREAK_MIN}
+SETTINGS = {"near_52w_pct": d.NEAR_52W_PCT, "streak_min": d.STREAK_MIN, "unusual_ratio": d.UNUSUAL_RATIO,
+            "unusual_min_pct": d.UNUSUAL_MIN_PCT, "unusual_stay_ratio": d.UNUSUAL_STAY_RATIO,
+            "unusual_stay_min_pct": d.UNUSUAL_STAY_MIN_PCT, "sector_min_peers": d.SECTOR_MIN_PEERS}
 
 
 class PaperTrades(unittest.TestCase):
@@ -130,6 +132,47 @@ class Analysis(unittest.TestCase):
         self.assertEqual(swingers[0]["usual"], "Normal day for it")
         self.assertEqual([r["symbol"] for r in market], ["SPY"])
 
+    def test_hysteresis_stays_until_stay_bar(self):
+        r = {"ratio": 2.2, "pct": 1.6}
+        self.assertFalse(d.is_unusual(r, False))           # below the 2.5x entry bar
+        self.assertTrue(d.is_unusual(r, True))             # but stays once listed
+        self.assertFalse(d.is_unusual({"ratio": 1.9, "pct": 3.0}, True))   # below 2.0x leaves
+        self.assertFalse(d.is_unusual({"ratio": 3.0, "pct": 1.1}, True))   # below 1.2% leaves
+        self.assertTrue(d.is_unusual({"ratio": 3.0, "pct": 1.3}, True))
+        self.assertFalse(d.is_unusual({"ratio": None, "pct": 5}, True))
+
+    def test_pick_lists_keeps_listed_name(self):
+        rows = [{"symbol": "A", "pct": 2.2, "normal": 1.0, "ratio": 2.2, "streak": 0, "near52": None, "group": "X"}]
+        self.assertEqual(d.pick_lists(rows, [])[0], [])
+        self.assertEqual([r["symbol"] for r in d.pick_lists(rows, [], {"A"})[0]], ["A"])
+
+    def test_load_listed_today_is_same_day_only(self):
+        import tempfile
+        et = d.ET
+        with tempfile.TemporaryDirectory() as t:
+            old = d.OUT
+            d.OUT = os.path.join(t, "data.json")
+            try:
+                self.assertEqual(d.load_listed_today(datetime(2026, 12, 3, 10, 0, tzinfo=et)), set())   # missing file
+                with open(d.OUT, "w") as f:
+                    json.dump({"generated": "2026-12-03T09:55-05:00", "unusual": [{"symbol": "A"}]}, f)
+                self.assertEqual(d.load_listed_today(datetime(2026, 12, 3, 10, 0, tzinfo=et)), {"A"})
+                self.assertEqual(d.load_listed_today(datetime(2026, 12, 4, 10, 0, tzinfo=et)), set())  # next day
+            finally:
+                d.OUT = old
+
+    def test_sector_ref(self):
+        rows = [{"symbol": f"E{i}", "group": "Energy", "pct": p} for i, p in enumerate([1, 2, 3, 4, 5, 6])]
+        rows += [{"symbol": "SPY", "group": "ETF: Index", "pct": 0.5}, {"symbol": "XLE", "group": "ETF: Sector", "pct": 2},
+                 {"symbol": "SOXL", "group": "ETF: Leveraged", "pct": 9}, {"symbol": "LONE", "group": "Tiny", "pct": 1}]
+        d.add_sector_ref(rows)
+        by = {r["symbol"]: r for r in rows}
+        self.assertEqual(by["E0"]["ref"][:2], ["sector", 4.0])        # mean of the other five
+        self.assertEqual(by["XLE"]["ref"][:2], ["S&P", 0.5])
+        self.assertIsNone(by["SPY"]["ref"])
+        self.assertIsNone(by["SOXL"]["ref"])
+        self.assertIsNone(by["LONE"]["ref"])                          # too few peers
+
     def test_rank_boost(self):
         self.assertGreater(d.rank_score({"ratio": 4, "near52": "high", "streak": 0}), 4)
         self.assertEqual(d.rank_score({"ratio": 4, "near52": None, "streak": 1}), 4)
@@ -226,6 +269,19 @@ class WorkerParity(unittest.TestCase):
         js = self.run_js([{"fn": "rankScore", "args": [r, SETTINGS]} for r in rows])
         for r, got in zip(rows, js):
             self.assertAlmostEqual(got, d.rank_score(r))
+
+    def test_unusual_and_sector_parity(self):
+        cases = [({"ratio": 2.2, "pct": -1.6}, True), ({"ratio": 2.2, "pct": -1.6}, False), ({"ratio": 1.9, "pct": 5}, True),
+                 ({"ratio": 3, "pct": 1.1}, True), ({"ratio": 2.5, "pct": 1.5}, False), ({"ratio": None, "pct": 5}, True)]
+        js = self.run_js([{"fn": "isUnusual", "args": [r, w, SETTINGS]} for r, w in cases])
+        for (r, w), got in zip(cases, js):
+            self.assertEqual(got, d.is_unusual(r, w), (r, w))
+        mk = lambda: [{"symbol": f"E{i}", "group": "Energy", "pct": p} for i, p in enumerate([1, 2, 3, 4, 5, 6])] + [
+            {"symbol": "SPY", "group": "ETF: Index", "pct": 0.5}, {"symbol": "XLE", "group": "ETF: Sector", "pct": 2},
+            {"symbol": "SOXL", "group": "ETF: Leveraged", "pct": 9}, {"symbol": "LONE", "group": "Tiny", "pct": 1}]
+        py = mk(); d.add_sector_ref(py)
+        js = self.run_js([{"fn": "sectorRefsOut", "args": [mk(), SETTINGS]}])[0]
+        self.assertEqual(js, [r["ref"] for r in py])
 
     def test_session_fraction_parity(self):
         mins = [570, 600, 720, 960, 1000]
