@@ -152,6 +152,11 @@ footer { color: var(--muted); font-size: 12px; }
 .col { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .col h3 { display: none; margin: 0; font-size: 16px; }
 .cols[data-active="unusual"] .col[data-col="swingers"], .cols[data-active="swingers"] .col[data-col="unusual"] { display: none; }
+.mv-col h3 { display: block; }
+.mv-col h3.up { color: var(--up); } .mv-col h3.down { color: var(--down); }
+.mv-idea { font-size: 12px; font-weight: 500; color: var(--muted); margin-left: 6px; }
+.movers { display: flex; flex-direction: column; gap: 8px; }
+.movers h2 { margin: 0; font-size: 18px; }
 .side { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 .more { font: inherit; font-size: 13px; font-weight: 600; color: var(--muted); background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 8px; cursor: pointer; }
 .more:hover { color: var(--fg); }
@@ -530,6 +535,15 @@ body::before { content: ""; position: fixed; left: 0; right: 0; top: 0; height: 
 
   </div>
 
+  <section class="movers" id="movers" hidden aria-label="Up and down today">
+    <h2>Up &amp; Down today</h2>
+    <p class="explain" id="mvExplain"></p>
+    <div class="cols">
+      <section class="col mv-col" data-col="mv-up"><h3 class="up">Up today <span class="mv-idea">fade idea: short or puts</span></h3><ul class="list" id="list-mvup"></ul></section>
+      <section class="col mv-col" data-col="mv-down"><h3 class="down">Down today <span class="mv-idea">dip idea: buy shares or calls</span></h3><ul class="list" id="list-mvdown"></ul></section>
+    </div>
+  </section>
+
   <div class="tabs" role="tablist">
     <button role="tab" data-tab="unusual" aria-selected="true">Unusual moves<span class="badge" id="newBadge" hidden></span></button>
     <button role="tab" data-tab="swingers" aria-selected="false">Big swingers</button>
@@ -602,6 +616,7 @@ body::before { content: ""; position: fixed; left: 0; right: 0; top: 0; height: 
   // Latest headline shown on the collapsed row, so the "why" is visible without opening it.
   function peek(r) {
     var n = (r.news || [])[0];
+    if (!n && r.nopeek) return "";
     return n ? '<span class="peek" title="' + esc(n.headline) + '">' + esc(n.headline) + '<time>' + esc(ago(n.time)) + '</time></span>'
              : '<span class="peek none">No headline in the last 3 days</span>';
   }
@@ -736,6 +751,39 @@ body::before { content: ""; position: fixed; left: 0; right: 0; top: 0; height: 
     if (!r.ref) return "";
     return '<span class="vsref" title="' + esc(r.ref[2] || "") + '">vs ' + esc(r.ref[0]) + ' <b class="' + cls(r.ref[1]) + '">' + pct(r.ref[1]) + '</b></span>';
   }
+  // "Up & Down today": biggest gainers and losers across the whole universe, built from data.quotes (digest and live worker both send it).
+  // Leveraged ETFs are left out because they would crowd every list; they stay visible under Big swingers.
+  function moverRows(dir) {
+    var out = [];
+    Object.keys((data && data.quotes) || {}).forEach(function (sym) {
+      var q = data.quotes[sym], e = etfName(sym);
+      if (e && e.group === "ETF: Leveraged") return;
+      if (dir > 0 ? !(q[2] > 0) : !(q[2] < 0)) return;
+      var n = newsFor(sym), p = q[1], pc = q[2];
+      out.push({ symbol: sym, name: q[0], price: p, pct: pc, ratio: q[3], rvol: q[4], high: q[5], low: q[6], w52: q[7], streak: q[8], chg3: q[9], near52: q[10],
+        prev: p / (1 + pc / 100), normal: q[3] ? Math.abs(pc) / q[3] : null,
+        nopeek: !n, news: n ? [{ headline: n.h, url: n.u, time: n.t, source: "Benzinga" }] : [] });
+    });
+    out.sort(function (a, b) { return dir * (b.pct - a.pct); });
+    return out;
+  }
+  function renderMovers() {
+    var box = $("movers");
+    if (!data || !data.quotes || closedDay()) { box.hidden = true; return; }
+    box.hidden = false;
+    var n = showAll.mv ? 10 : 5;
+    $("mvExplain").innerHTML = 'Biggest % moves today across the S&amp;P 500 and ETFs (leveraged ETFs left out). A view, not a signal: our 2-year test of fading unusual moves found no edge.' +
+      '<button class="more" data-more="mv" style="margin-left:8px;padding:2px 10px">' + (showAll.mv ? "Show top 5" : "Show top 10") + '</button>';
+    [["up", 1], ["down", -1]].forEach(function (d) {
+      $("list-mv" + d[0]).innerHTML = moverRows(d[1]).slice(0, n).map(function (r) { return row(r, "mv" + d[0]); }).join("") || '<li class="empty">None.</li>';
+    });
+  }
+  $("movers").addEventListener("click", function (e) {
+    var m = e.target.closest("[data-more]");
+    if (m) { showAll.mv = !showAll.mv; renderMovers(); return; }
+    var h = e.target.closest(".head"); if (!h) return;
+    var s = h.closest(".row").getAttribute("data-s"); open[s] = !open[s]; renderMovers();
+  });
   function row(r, tab) {
     var fresh = tab === "unusual" && isNew(r.symbol);
     var tags = etfTag(r.symbol) + (fresh ? '<span class="tag new" title="Joined Unusual moves in the last 15 minutes">' + ico("new") + 'New</span>' : "");
@@ -996,6 +1044,7 @@ body::before { content: ""; position: fixed; left: 0; right: 0; top: 0; height: 
         (rows.length > TOP_N ? '<li><button class="more" data-more="' + t + '" style="width:100%">' + (showAll[t] ? "Show top " + TOP_N : "Show all " + rows.length) + '</button></li>' : "")
         : '<li class="empty">Nothing unusual right now.</li>';
     });
+    renderMovers();
     sparkNew.forEach(function (k) { drawn[k] = 1; }); sparkNew = [];
     flashChanges();
     animateRows(before);
