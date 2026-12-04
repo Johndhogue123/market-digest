@@ -17,6 +17,7 @@ const MAX_STALE_MS = 180_000;  // older than this: make the visitor wait for a f
 
 let cached = null;   // { at, body } shared by everyone who opens the page
 let building = null;
+let lastListed = null;   // { day, syms: Set } the previous build's Unusual list, for hysteresis
 
 export default {
   async scheduled(event, env) {
@@ -134,6 +135,49 @@ function trend(s, price, high, low, tail, range52) {
   return out;
 }
 
+// Sector (stocks) or S&P (ETFs) reference move for each row: ref = [label, pct, tooltip] or null. Mirrors add_sector_ref() in digest.py.
+function sectorRefs(rows, s) {
+  const by = {};
+  for (const r of rows) if (r.group && !r.group.startsWith("ETF:")) (by[r.group] = by[r.group] || []).push(r);
+  const spy = rows.find((r) => r.symbol === "SPY");
+  const sgn = (x) => (x >= 0 ? "+" : "") + x.toFixed(2);
+  for (const r of rows) {
+    r.ref = null;
+    const g = r.group || "";
+    if (g.startsWith("ETF:")) {
+      if (spy && r !== spy && g !== "ETF: Leveraged") r.ref = ["S&P", round(spy.pct, 2), `S&P 500 (SPY) is ${sgn(spy.pct)}% today`];
+      continue;
+    }
+    const peers = (by[g] || []).filter((x) => x !== r).map((x) => x.pct);
+    if (peers.length >= (s.sector_min_peers ?? 5)) {
+      const avg = peers.reduce((a, b) => a + b, 0) / peers.length;
+      r.ref = ["sector", round(avg, 2), `${g} sector average ${sgn(avg)}% (${peers.length} other S&P 500 stocks)`];
+    }
+  }
+}
+
+// Enter at unusual_ratio / unusual_min_pct; once listed today, stay until the lower stay bars are missed. Mirrors is_unusual() in digest.py.
+function isUnusual(r, wasListed, s) {
+  if (!r.ratio) return false;
+  const pct = Math.abs(r.pct);
+  return wasListed ? r.ratio >= (s.unusual_stay_ratio ?? 2.0) && pct >= (s.unusual_stay_min_pct ?? 1.2)
+                   : r.ratio >= s.unusual_ratio && pct >= s.unusual_min_pct;
+}
+
+// Symbols on today's previous Unusual list: this isolate's last build, else the published digest (same ET day only).
+async function previousListed(env, today) {
+  if (lastListed && lastListed.day === today) return lastListed.syms;
+  try {
+    const url = env.BASELINE_URL.replace(/baseline\.json$/, "data.json");
+    const d = await fetch(url, { cf: { cacheTtl: 60 } }).then((r) => (r.ok ? r.json() : null));
+    if (d && !d.demo && d.generated) {
+      const day = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date(d.generated));
+      if (day === today) return new Set((d.unusual || []).map((r) => r.symbol));
+    }
+  } catch (e) { /* no history: everyone is judged at the entry bar */ }
+  return new Set();
+}
+
 const rankScore = (r, s) => r.ratio * (r.near52 || Math.abs(r.streak || 0) >= s.streak_min ? 1.25 : 1);
 
 async function fetchNews(env, symbols, perSymbol) {
@@ -197,7 +241,9 @@ async function build(env) {
   // Before the first trade of the day, the page keeps showing the last 15-minute digest.
   if (!rows.length) return { live: false };
 
-  const unusual = rows.filter((r) => r.ratio && r.ratio >= s.unusual_ratio && Math.abs(r.pct) >= s.unusual_min_pct)
+  sectorRefs(rows, s);
+  const was = await previousListed(env, today);
+  const unusual = rows.filter((r) => isUnusual(r, was.has(r.symbol), s))
     .sort((a, b) => rankScore(b, s) - rankScore(a, s)).slice(0, s.list_size);
   const swingers = rows.filter((r) => r.normal && r.normal >= s.swinger_normal)
     .sort((a, b) => Math.abs(b.pct) - Math.abs(a.pct)).slice(0, s.list_size);
@@ -205,6 +251,7 @@ async function build(env) {
   const bySym = Object.fromEntries(rows.map((r) => [r.symbol, r]));
   const market = base.etfs.filter((e) => bySym[e]).map((e) => bySym[e]);
 
+  lastListed = { day: today, syms: new Set(unusual.map((r) => r.symbol)) };
   const listed = [...new Set([...unusual, ...swingers].map((r) => r.symbol))].sort();
   const news = await fetchNews(env, listed, s.news_per_symbol);
   for (const r of [...unusual, ...swingers]) r.news = news[r.symbol] || [];
