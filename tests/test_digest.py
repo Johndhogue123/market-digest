@@ -293,3 +293,15 @@ class WorkerParity(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_mover_symbols_top_and_bottom_without_leveraged():
+    import digest
+    pairs = [(f"S{i}", float(i - 15)) for i in range(30)] + [("LEV", 40.0), ("LEVN", -40.0)]
+    got = digest.mover_symbols(pairs, skip={"LEV", "LEVN"})
+    assert "LEV" not in got and "LEVN" not in got
+    assert {"S29", "S20"} <= got and "S19" not in got   # top 10 gainers: S20..S29
+    assert {"S0", "S9"} <= got and "S10" not in got      # top 10 losers: S0..S9
+    # flat or tiny sets never put a gainer in the losers list or vice versa
+    assert digest.mover_symbols([("A", 1.0), ("B", -1.0)]) == {"A", "B"}
+    assert digest.mover_symbols([("A", 0.0)]) == set()

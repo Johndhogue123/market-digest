@@ -776,6 +776,15 @@ def write_exchanges(symbols, today):
     print(f"Wrote {EXCHANGES_OUT}: {len(ex)} of {len(wanted)} symbols.")
 
 
+MOVERS_SHOWN = 10  # the page's "Up & Down today" lists show this many gainers and losers; sparklines are drawn for them
+
+
+def mover_symbols(pairs, skip=()):
+    """Symbols of the biggest gainers and losers from (symbol, pct) pairs, leaving out the given (leveraged ETF) symbols."""
+    ok = sorted(((p, s) for s, p in pairs if s not in skip), key=lambda x: x[0])
+    return {s for p, s in ok[:MOVERS_SHOWN] if p < 0} | {s for p, s in ok[-MOVERS_SHOWN:] if p > 0}
+
+
 def sparks_only():
     """Rebuild docs/spark.json for the symbols already on the page, for the session the page shows (works any time)."""
     with open(OUT) as f:
@@ -783,8 +792,10 @@ def sparks_only():
     gen = datetime.fromisoformat(d["generated"])
     gen = gen if gen.tzinfo else gen.replace(tzinfo=ET)
     day = gen.astimezone(ET).replace(hour=4, minute=0, second=0, microsecond=0)
-    symbols = sorted({r["symbol"] for k in ("unusual", "swingers", "market") for r in d.get(k, [])})
-    write_sparks(symbols, day, gen, day.replace(hour=20))
+    symbols = {r["symbol"] for k in ("unusual", "swingers", "market") for r in d.get(k, [])}
+    lev = {r["symbol"] for r in d.get("market", []) if r.get("group") == "ETF: Leveraged"}
+    symbols |= mover_symbols([(k, v[2]) for k, v in d.get("quotes", {}).items()], lev)
+    write_sparks(sorted(symbols), day, gen, day.replace(hour=20))
 
 
 def main():
@@ -833,7 +844,9 @@ def main():
     for r in unusual + swingers:
         r["news"] = news.get(r["symbol"], [])
     if not demo:
-        write_sparks(sorted({r["symbol"] for r in unusual + swingers + market}), now_et.replace(hour=4, minute=0, second=0, microsecond=0), now_et)
+        lev = {r["symbol"] for r in market if r.get("group") == "ETF: Leveraged"}
+        movers = mover_symbols([(r["symbol"], r["pct"]) for r in rows], lev)
+        write_sparks(sorted({r["symbol"] for r in unusual + swingers + market} | movers), now_et.replace(hour=4, minute=0, second=0, microsecond=0), now_et)
 
     up = sum(1 for r in rows if r["pct"] > 0)
     payload = {
