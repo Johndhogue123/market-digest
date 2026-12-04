@@ -224,20 +224,10 @@ def report_text(rep):
     return "\n".join(L)
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--years", type=float, default=2.0)
-    ap.add_argument("--rate", type=float, default=60.0)
-    ap.add_argument("--limit-symbols", type=int, default=0)
-    a = ap.parse_args()
-    names, _, _ = d.load_universe()
-    symbols = sorted(names)[: a.limit_symbols or None]
-    if "SPY" not in symbols:
-        symbols.append("SPY")
-    today = datetime.now(d.ET).date()
-    start_day = (today - timedelta(days=int(a.years * 365))).isoformat()
-    warm = (today - timedelta(days=int(a.years * 365) + 140)).isoformat()
-    th = bt.Throttle(a.rate)
+def collect(th, symbols, today, years):
+    """Fetch history and return every event (see module docstring). Thresholds are the module's MOVE_PCT / RATIO."""
+    start_day = (today - timedelta(days=int(years * 365))).isoformat()
+    warm = (today - timedelta(days=int(years * 365) + 140)).isoformat()
     print(f"Fetching daily bars for {len(symbols)} symbols", flush=True)
     daily = bt.fetch_bars(th, symbols, "1Day", warm, today.isoformat(), 100)
     by_day = defaultdict(list)       # day -> [(symbol, kind, prev, nm, avgvol, trend)]
@@ -278,6 +268,22 @@ def main():
                            **res})
         if n % 25 == 0:
             print(f"  day {n + 1}/{len(by_day)}: {len(events)} events so far ({th.calls} calls)", flush=True)
+    return events
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--years", type=float, default=2.0)
+    ap.add_argument("--rate", type=float, default=60.0)
+    ap.add_argument("--limit-symbols", type=int, default=0)
+    a = ap.parse_args()
+    names, _, _ = d.load_universe()
+    symbols = sorted(names)[: a.limit_symbols or None]
+    if "SPY" not in symbols:
+        symbols.append("SPY")
+    today = datetime.now(d.ET).date()
+    th = bt.Throttle(a.rate)
+    events = collect(th, symbols, today, a.years)
     os.makedirs(OUT_DIR, exist_ok=True)
     rep = analyse(events, today)
     text = report_text(rep)
