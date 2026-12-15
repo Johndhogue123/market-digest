@@ -361,6 +361,8 @@ body.compact .cols { gap: 14px; }
 .chip > .spark { position: absolute; top: 7px; right: 8px; width: 44px; height: 16px; }
 body.tv .wrap { zoom: 1.3; } body.tv .glance { zoom: 1.3; }
 a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.vsref { font-family: var(--font-num); font-size: 11.5px; color: var(--muted); white-space: nowrap; }
+.vsref b { font-weight: 600; }
 .px { font-family: var(--font-num); font-weight: 500; font-size: 12px; color: var(--muted); font-style: normal; white-space: nowrap; }
 .row .tk + .px { margin: 0 6px 0 2px; }
 .chip .x { white-space: nowrap; }
@@ -729,6 +731,11 @@ body::before { content: ""; position: fixed; left: 0; right: 0; top: 0; height: 
     var m = r.group === "ETF: Leveraged" && /(-?\d+)x$/.exec(r.name || "");
     return m ? ' <span class="levb' + (+m[1] < 0 ? ' inv' : '') + '" title="' + esc(r.name) + '">' + (+m[1] < 0 ? '\u2212' : '') + Math.abs(+m[1]) + 'x</span>' : "";
   }
+  // How the stock's sector (or the S&P, for ETFs) is moving, so you can tell the stock from the group at a glance.
+  function refTag(r) {
+    if (!r.ref) return "";
+    return '<span class="vsref" title="' + esc(r.ref[2] || "") + '">vs ' + esc(r.ref[0]) + ' <b class="' + cls(r.ref[1]) + '">' + pct(r.ref[1]) + '</b></span>';
+  }
   function row(r, tab) {
     var fresh = tab === "unusual" && isNew(r.symbol);
     var tags = etfTag(r.symbol) + (fresh ? '<span class="tag new" title="Joined Unusual moves in the last 15 minutes">' + ico("new") + 'New</span>' : "");
@@ -743,7 +750,7 @@ body::before { content: ""; position: fixed; left: 0; right: 0; top: 0; height: 
     return '<li class="row' + (fresh ? ' is-new' : '') + (big ? ' big' : '') + '"' + (big ? ' style="--bigc:var(--' + cls(r.pct) + ')"' : '') + ' data-s="' + esc(tab + ":" + r.symbol) + '"><div class="top"><button class="head" aria-expanded="' + isOpen + '">' +
       '<span><span class="tk">' + esc(r.symbol) + '</span> <span class="px">' + usd(r.price) + '</span> <span class="nm">' + esc(r.name) + '</span></span>' +
       '<span class="chgwrap">' + spark(r.symbol, r.prev, r.pct) + '<span class="chg ' + cls(r.pct) + '">' + pct(r.pct) + '</span></span>' +
-      '<span class="meta">' + tags + ranges(r.price, r.low, r.high, r.w52) +
+      '<span class="meta">' + tags + refTag(r) + ranges(r.price, r.low, r.high, r.w52) +
       volTag(r.rvol) + sinceTag(r.symbol, r.pct) + '</span>' +
       '<span class="ratio">' + mvbar(r.ratio, cls(r.pct)) + (r.ratio != null ? r.ratio.toFixed(1) + '× normal' : '') + '</span>' +
       peek(r) +
@@ -981,7 +988,7 @@ body::before { content: ""; position: fixed; left: 0; right: 0; top: 0; height: 
     paintStatus(nNew);
     paintGlance(nNew);
     var s = data.settings;
-    $("explain-unusual").textContent = "At least " + s.unusual_ratio + "× their normal daily swing. Streaks and 52-week extremes rank a little higher.";
+    $("explain-unusual").textContent = "At least " + s.unusual_ratio + "× their normal daily swing; once listed, a name stays until it drops below " + (s.unusual_stay_ratio || s.unusual_ratio) + "×. Streaks and 52-week extremes rank a little higher.";
     $("explain-swingers").textContent = "Usually move " + s.swinger_normal + "%+ a day, biggest move first.";
     ["unusual", "swingers"].forEach(function (t) {
       var rows = data[t], shown = showAll[t] ? rows : rows.slice(0, TOP_N);

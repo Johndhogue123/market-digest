@@ -47,6 +47,9 @@ LOOKBACK = 20
 LONG_LOOKBACK = 60       # ...or over this many days if that is bigger
 UNUSUAL_RATIO = 2.5      # today's move must be this many times its normal move
 UNUSUAL_MIN_PCT = 1.5    # ...and at least this big in absolute %
+UNUSUAL_STAY_RATIO = 2.0 # once listed today, a stock stays until its move falls below this many times normal...
+UNUSUAL_STAY_MIN_PCT = 1.2  # ...or below this absolute % (stops names flickering on and off near the entry bar)
+SECTOR_MIN_PEERS = 5     # a sector average needs at least this many other stocks trading
 SWINGER_NORMAL = 2.5     # a stock whose normal move is at least this % is a "swinger"
 BIGGER_THAN_USUAL = 1.8  # swinger tag threshold
 LIST_SIZE = 25
@@ -437,8 +440,55 @@ def build_rows(snaps, closes, volumes, ranges, names, groups, today, frac, earni
     return rows
 
 
-def pick_lists(rows, etfs):
-    unusual = [r for r in rows if r["ratio"] and r["ratio"] >= UNUSUAL_RATIO and abs(r["pct"]) >= UNUSUAL_MIN_PCT]
+def add_sector_ref(rows):
+    """Tag each row with how its sector (or the S&P, for ETFs) is moving: ref = [label, pct, tooltip] or None.
+    Stocks: mean % change of the other S&P 500 stocks in the same GICS sector. ETFs: SPY (not for SPY itself
+    or leveraged funds). Mirrors sectorRefs() in worker/worker.js."""
+    by = {}
+    for r in rows:
+        if r.get("group") and not r["group"].startswith("ETF:"):
+            by.setdefault(r["group"], []).append(r)
+    spy = next((r for r in rows if r["symbol"] == "SPY"), None)
+    for r in rows:
+        r["ref"] = None
+        g = r.get("group") or ""
+        if g.startswith("ETF:"):
+            if spy and r is not spy and g != "ETF: Leveraged":
+                r["ref"] = ["S&P", round(spy["pct"], 2), f"S&P 500 (SPY) is {spy['pct']:+.2f}% today"]
+            continue
+        peers = [x["pct"] for x in by.get(g, []) if x is not r]
+        if len(peers) >= SECTOR_MIN_PEERS:
+            avg = sum(peers) / len(peers)
+            r["ref"] = ["sector", round(avg, 2), f"{g} sector average {avg:+.2f}% ({len(peers)} other S&P 500 stocks)"]
+
+
+def is_unusual(r, was_listed):
+    """Enter at UNUSUAL_RATIO and UNUSUAL_MIN_PCT; once listed today, stay until the lower bars are missed."""
+    ratio, pct = r["ratio"], abs(r["pct"])
+    if not ratio:
+        return False
+    if was_listed:
+        return ratio >= UNUSUAL_STAY_RATIO and pct >= UNUSUAL_STAY_MIN_PCT
+    return ratio >= UNUSUAL_RATIO and pct >= UNUSUAL_MIN_PCT
+
+
+def load_listed_today(now_et):
+    """Symbols on today's previously published Unusual list (empty on a new day or if unreadable)."""
+    try:
+        with open(OUT) as f:
+            d = json.load(f)
+        gen = datetime.fromisoformat(d["generated"])
+        gen = gen if gen.tzinfo else gen.replace(tzinfo=ET)
+        if gen.astimezone(ET).date() != now_et.date() or d.get("demo"):
+            return set()
+        return {r["symbol"] for r in d.get("unusual", [])}
+    except (OSError, ValueError, KeyError, TypeError):
+        return set()
+
+
+def pick_lists(rows, etfs, listed=()):
+    add_sector_ref(rows)
+    unusual = [r for r in rows if is_unusual(r, r["symbol"] in listed)]
     unusual.sort(key=lambda r: -rank_score(r))
     swingers = [r for r in rows if r["normal"] and r["normal"] >= SWINGER_NORMAL]
     swingers.sort(key=lambda r: -abs(r["pct"]))
@@ -682,6 +732,7 @@ def demo_news(symbols):
 
 def settings():
     return {"lookback": LOOKBACK, "unusual_ratio": UNUSUAL_RATIO, "unusual_min_pct": UNUSUAL_MIN_PCT,
+            "unusual_stay_ratio": UNUSUAL_STAY_RATIO, "unusual_stay_min_pct": UNUSUAL_STAY_MIN_PCT, "sector_min_peers": SECTOR_MIN_PEERS,
             "swinger_normal": SWINGER_NORMAL, "bigger_than_usual": BIGGER_THAN_USUAL,
             "streak_min": STREAK_MIN, "near_52w_pct": NEAR_52W_PCT, "list_size": LIST_SIZE, "news_per_symbol": NEWS_PER_SYMBOL}
 
@@ -774,7 +825,7 @@ def main():
         write_news(symbols, now_et)
         write_earnings_strip(names, volumes, today, now_et)
 
-    unusual, swingers, market = pick_lists(rows, etfs)
+    unusual, swingers, market = pick_lists(rows, etfs, set() if demo else load_listed_today(now_et))
     if not demo:
         run_paper(rows, unusual, now_et, close)
     listed = sorted({r["symbol"] for r in unusual + swingers})
